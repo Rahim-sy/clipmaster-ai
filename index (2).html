@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1020">
+  <title>ClipMaster AI</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0b1020;--panel:#121a2d;--line:#293650;--muted:#9ba9c2;--accent:#8b7cff}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:#f4f7ff;font:16px/1.5 system-ui,Arial,sans-serif}
+    .wrap{max-width:850px;margin:auto;padding:24px 16px 48px}
+    .brand{display:flex;align-items:center;gap:10px;font-size:22px;font-weight:800;margin-bottom:28px}
+    .logo{display:grid;place-items:center;background:linear-gradient(135deg,#8b7cff,#43d6b5);color:#07111c;border-radius:13px;width:42px;height:42px;font-size:24px}
+    h1{font-size:clamp(29px,6vw,42px);line-height:1.1;margin:0 0 10px}
+    h1 span{color:#a99fff}
+    h2{font-size:23px;margin:0 0 8px}
+    .muted,.hint{color:var(--muted)}
+    .card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:20px;margin-top:22px}
+    label{display:block;margin:16px 0 7px;color:#d4def0;font-size:15px}
+    input,select{width:100%;min-height:48px;padding:12px;background:#0d1526;color:white;border:1px solid var(--line);border-radius:11px;font:inherit}
+    input[type=file]{padding:10px}
+    button{width:100%;min-height:52px;margin-top:20px;padding:14px;border:0;border-radius:12px;background:linear-gradient(100deg,#8b7cff,#6d8cff);color:white;font-weight:800;font-size:17px}
+    button:disabled{opacity:.55}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+    #status{margin-top:14px;white-space:pre-wrap;color:#d4ccff;font-size:14px;overflow-wrap:anywhere}
+    progress{width:100%;height:12px;margin-top:12px;display:none}
+    .clip{padding:13px;border:1px solid var(--line);border-radius:11px;margin-top:11px;display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
+    .clip a{color:#b7adff;font-weight:700}
+    .notice{background:#1c2b35;padding:14px;border-radius:11px;color:#bdeee1;font-size:13px;margin-top:16px}
+    .hint{font-size:13px;margin-top:16px}
+    @media(max-width:520px){.grid{grid-template-columns:1fr}.card{padding:17px}.wrap{padding:20px 14px 40px}}
+  </style>
+</head>
+<body>
+<main class="wrap">
+  <div class="brand"><span class="logo">✂</span><span>ClipMaster AI</span></div>
+  <h1>Turn long videos into <span>short clips.</span></h1>
+  <p class="muted">Stage 2 · Browser video-processing engine</p>
+
+  <section class="card">
+    <h2>Upload a video</h2>
+    <p class="muted">Choose a video saved on your device. Processing happens in this browser.</p>
+    <form id="form">
+      <label for="video">Video file</label>
+      <input id="video" type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.mov,.webm" required>
+      <div class="grid">
+        <div>
+          <label for="length">Clip length</label>
+          <select id="length"><option value="15">15 seconds</option><option value="30" selected>30 seconds</option><option value="45">45 seconds</option><option value="60">60 seconds</option></select>
+        </div>
+        <div>
+          <label for="count">Number of clips</label>
+          <select id="count"><option value="1">1 clip</option><option value="3" selected>3 clips</option><option value="5">5 clips</option><option value="10">10 clips</option></select>
+        </div>
+      </div>
+      <label for="aspect">Output format</label>
+      <select id="aspect">
+        <option value="vertical">Vertical 9:16 (TikTok / Reels / Shorts)</option>
+        <option value="square">Square 1:1</option>
+        <option value="original">Original landscape</option>
+      </select>
+      <button id="go" type="submit">Create my clips</button>
+    </form>
+    <progress id="progress" max="100" value="0"></progress>
+    <div id="status" role="status" aria-live="polite"></div>
+    <div id="results"></div>
+    <div class="notice">This first engine creates evenly spaced cuts. It does not yet use AI to choose highlights or add captions. Videos are processed locally in your browser and are not uploaded to a ClipMaster server. Large videos may exceed your phone's memory, so begin with a short MP4.</div>
+  </section>
+  <p class="hint">Use only videos you own or have permission to edit. An internet connection is required to load the video-processing engine.</p>
+</main>
+
+<script type="module">
+const form = document.getElementById('form');
+const statusBox = document.getElementById('status');
+const goButton = document.getElementById('go');
+const results = document.getElementById('results');
+const progress = document.getElementById('progress');
+let ffmpegInstance = null;
+let enginePromise = null;
+const say = message => { statusBox.textContent = message; };
+
+function getVideoDuration(file) {
+  return new Promise((resolve, reject) => {
+    const video = document.createElement('video');
+    const objectUrl = URL.createObjectURL(file);
+    video.preload = 'metadata';
+    video.onloadedmetadata = () => {
+      const duration = video.duration;
+      URL.revokeObjectURL(objectUrl);
+      if (Number.isFinite(duration) && duration > 0) resolve(duration);
+      else reject(new Error('The browser could not read this video duration.'));
+    };
+    video.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('The browser cannot read this video. Please try an MP4 file.'));
+    };
+    video.src = objectUrl;
+  });
+}
+
+async function blobURLFrom(url, mimeType) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Could not download video engine file (${response.status}): ${url}`);
+  const blob = await response.blob();
+  return URL.createObjectURL(new Blob([blob], { type: mimeType }));
+}
+
+async function patchedScriptBlobURL(url, mimeType, patcher) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Could not download FFmpeg loader (${response.status}).`);
+  let source = await response.text();
+  source = patcher(source);
+  if (!source.includes('r.worker814URL')) {
+    throw new Error('The FFmpeg loader patch did not match. Please report this message.');
+  }
+  return URL.createObjectURL(new Blob([source], { type: mimeType }));
+}
+
+async function loadEngine() {
+  if (ffmpegInstance) return ffmpegInstance;
+  if (enginePromise) return enginePromise;
+  enginePromise = (async () => {
+    say('Loading video engine files. This may take a little while on mobile data…');
+    // FFmpeg 0.12's ESM worker cannot be imported directly from a CDN in browsers.
+    // Use the UMD build and patch its worker-chunk URL to a same-origin blob URL.
+    const ffmpegBase = 'https://unpkg.com/@ffmpeg/ffmpeg@0.12.6/dist/umd';
+    const coreBase = 'https://unpkg.com/@ffmpeg/core@0.12.3/dist/umd';
+    const [ffmpegScriptURL, worker814URL, coreURL, wasmURL] = await Promise.all([
+      patchedScriptBlobURL(`${ffmpegBase}/ffmpeg.js`, 'text/javascript', source =>
+        source.replace('new Worker(new URL(e.p+e.u(814),e.b),{type:void 0})', 'new Worker(r.worker814URL,{type:void 0})')
+      ),
+      blobURLFrom(`${ffmpegBase}/814.ffmpeg.js`, 'text/javascript'),
+      blobURLFrom(`${coreBase}/ffmpeg-core.js`, 'text/javascript'),
+      blobURLFrom(`${coreBase}/ffmpeg-core.wasm`, 'application/wasm')
+    ]);
+    await import(ffmpegScriptURL);
+    if (!window.FFmpegWASM || !window.FFmpegWASM.FFmpeg) {
+      throw new Error('FFmpeg library loaded, but its browser API was not found.');
+    }
+    const ffmpeg = new window.FFmpegWASM.FFmpeg();
+    ffmpeg.on('progress', ({ progress: value }) => {
+      if (Number.isFinite(value)) progress.value = Math.max(0, Math.min(100, Math.round(value * 100)));
+    });
+    await ffmpeg.load({ worker814URL, coreURL, wasmURL });
+    ffmpegInstance = ffmpeg;
+    return ffmpeg;
+  })();
+  try {
+    return await enginePromise;
+  } catch (error) {
+    enginePromise = null;
+    throw error;
+  }
+}
+
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  const file = document.getElementById('video').files[0];
+  if (!file) { say('Please choose a video first.'); return; }
+  const clipLength = Number(document.getElementById('length').value);
+  const requestedCount = Number(document.getElementById('count').value);
+  const aspect = document.getElementById('aspect').value;
+  let engine = null;
+  const inputName = 'clipmaster_input.mp4';
+  goButton.disabled = true;
+  progress.style.display = 'block';
+  progress.value = 0;
+  results.replaceChildren();
+  try {
+    say(`Selected: ${file.name}\nFile size: ${(file.size / (1024 * 1024)).toFixed(1)} MB\nChecking video…`);
+    const duration = await getVideoDuration(file);
+    if (duration < 1) throw new Error('This video is too short to clip.');
+    engine = await loadEngine();
+    say('Video engine ready. Loading your video into memory…');
+    await engine.writeFile(inputName, new Uint8Array(await file.arrayBuffer()));
+    const clipCount = Math.min(requestedCount, Math.max(1, Math.floor(duration / clipLength)));
+    const latestStart = Math.max(0, duration - clipLength);
+    const starts = clipCount === 1
+      ? [Math.max(0, (duration - clipLength) / 2)]
+      : Array.from({ length: clipCount }, (_, index) => latestStart * index / (clipCount - 1));
+    say(`Video duration: ${duration.toFixed(1)} seconds.\nCreating ${clipCount} clip(s)…`);
+    for (let index = 0; index < clipCount; index++) {
+      const outputName = `clip_${String(index + 1).padStart(2, '0')}.mp4`;
+      const actualLength = Math.min(clipLength, duration - starts[index]);
+      const videoFilter = aspect === 'vertical'
+        ? 'scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280'
+        : aspect === 'square'
+          ? 'scale=720:720:force_original_aspect_ratio=increase,crop=720:720'
+          : 'scale=1280:-2';
+      await engine.exec([
+        '-ss', String(starts[index]), '-i', inputName, '-t', String(actualLength),
+        '-vf', videoFilter, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28',
+        '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', outputName
+      ]);
+      const data = await engine.readFile(outputName);
+      const blob = new Blob([data], { type: 'video/mp4' });
+      const downloadUrl = URL.createObjectURL(blob);
+      const item = document.createElement('div');
+      item.className = 'clip';
+      const label = document.createElement('span');
+      label.textContent = `Clip ${index + 1} · starts at ${starts[index].toFixed(1)}s`;
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = outputName;
+      link.textContent = 'Download MP4';
+      item.append(label, link);
+      results.append(item);
+      await engine.deleteFile(outputName);
+    }
+    await engine.deleteFile(inputName);
+    progress.value = 100;
+    say('Finished! Your clips are ready. Tap each Download MP4 link to save it.');
+  } catch (error) {
+    say(`Could not process this video: ${error?.message || String(error)}\n\nIf this is the first attempt, check your internet connection and try a short MP4.`);
+    if (engine) { try { await engine.deleteFile(inputName); } catch (_) {} }
+  } finally {
+    goButton.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
